@@ -25,6 +25,7 @@ import torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from train_lesion_encoder import Net, TYPES, find_image, crop_lesion, normalize_lesion  # noqa: E402
+from me_type_targets import ME_TYPES
 from lesion_utils import lesion_views                                                   # noqa: E402
 from Model.my_embedding_layer import vitq_options                                       # noqa: E402
 
@@ -40,10 +41,11 @@ def main():
     a = ap.parse_args()
 
     blob = torch.load(a.ckpt, map_location='cpu', weights_only=False)
-    if list(blob.get('type_names', TYPES)) != list(TYPES):
-        raise SystemExit(f'{a.ckpt}: type order {blob.get("type_names")} != {TYPES}')
+    names = tuple(blob.get('type_names', TYPES))
+    if names not in (tuple(TYPES), ME_TYPES):
+        raise SystemExit(f'{a.ckpt}: unsupported type order {names}')
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    net = Net(blob['arch'])
+    net = Net(blob['arch'], names)
     net.enc.load_state_dict(blob['encoder'])
     net.type_head.load_state_dict(blob['type_head'])
     net.size_head.load_state_dict(blob['size_head'])
@@ -81,8 +83,8 @@ def main():
         p = F.softmax(tl.float(), 1).cpu().numpy()
         for (_, r), pi in zip(g.iterrows(), p):
             rows.append(dict(Volumename=vol, nodule_id=int(r['nodule_id']), split=r['split'],
-                             pred_type=TYPES[int(pi.argmax())], pred_conf=float(pi.max()),
-                             **{f'p_{t}': float(v) for t, v in zip(TYPES, pi)}))
+                             pred_type=names[int(pi.argmax())], pred_conf=float(pi.max()),
+                             **{f'p_{t}': float(v) for t, v in zip(names, pi)}))
         if (vi + 1) % 100 == 0:
             print(f'  {vi + 1} volumes, {len(rows)} nodules', flush=True)
     out = pd.DataFrame(rows)

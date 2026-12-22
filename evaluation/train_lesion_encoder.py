@@ -102,10 +102,20 @@ sys.path.insert(0, os.path.join(HERE, '..', 'src'))
 sys.path.insert(0, os.path.join(HERE, '..', 'data_prep'))
 sys.path.insert(0, HERE)
 
-from Model.my_embedding_layer import LesionEncoder, PooledLesionEncoder, QueryLesionEncoder, vitq_options  # noqa: E402  (single source: MyEmbedding loads these state_dicts)
+from me_type_targets import ARMS, ME_TYPES, METargets
 from lesion_utils import crop_lesion, normalize_lesion, lesion_views, BBOX_COLS  # noqa: E402
-from extract_lesion_features import find_image                    # noqa: E402
 from build_nodule_type import TYPES, build as build_type_labels   # noqa: E402
+
+
+def find_image(*args):
+    from extract_lesion_features import find_image as locate
+    return locate(*args)
+
+
+def vitq_options(arch):
+    from Model.my_embedding_layer import vitq_options as options
+    return options(arch)
+
 
 N_TYPES = len(TYPES)
 DEFAULT_TYPE_CSV = os.path.join(HERE, '..', 'outputs', 'nodule_type.csv')
@@ -408,8 +418,10 @@ class Net(nn.Module):
     rads_head stays as the unconstrained reference.
     """
 
-    def __init__(self, arch):
+    def __init__(self, arch, type_names=TYPES):
         super().__init__()
+        from Model.my_embedding_layer import LesionEncoder, PooledLesionEncoder, QueryLesionEncoder
+        self.type_names = tuple(type_names)
         if arch == 'gap':
             self.enc = LesionEncoder(dim=4096)
         elif arch.startswith('vitq'):
@@ -418,8 +430,8 @@ class Net(nn.Module):
             self.enc = PooledLesionEncoder(arch)
         self.size_head = nn.Sequential(nn.LayerNorm(4096), nn.Linear(4096, 1))
         self.rads_head = nn.Sequential(nn.LayerNorm(4096), nn.Linear(4096, 4))
-        self.type_head = nn.Sequential(nn.LayerNorm(4096), nn.Linear(4096, N_TYPES))
-        self.g = nn.Sequential(nn.Linear(1 + N_TYPES, 32), nn.GELU(), nn.Linear(32, 4))
+        self.type_head = nn.Sequential(nn.LayerNorm(4096), nn.Linear(4096, len(self.type_names)))
+        self.g = nn.Sequential(nn.Linear(1 + len(self.type_names), 32), nn.GELU(), nn.Linear(32, 4))
 
     def forward(self, x, size_mm=None):
         # vitq_s* gets the mask size as an input (its size head is then a sanity check, not a result);
@@ -464,12 +476,12 @@ def load_mae_init(enc, path, arch):
 def checkpoint(model, arch, metrics, **extra):
     return {'arch': arch, 'encoder': model.enc.state_dict(),
             'size_head': model.size_head.state_dict(), 'rads_head': model.rads_head.state_dict(),
-            'type_head': model.type_head.state_dict(), 'g': model.g.state_dict(), 'type_names': list(TYPES),
+            'type_head': model.type_head.state_dict(), 'g': model.g.state_dict(), 'type_names': list(model.type_names),
             'metrics': {k: float(v) for k, v in metrics.items() if np.isscalar(v)}, **extra}
 
 
 # ------------------------------------------------------------------ losses
-def type_loss(type_logits, tset, cw):
+def type_loss(type_logits, tset, cw, reliability=None):
     """Partial-label CE: -log sum_{t in S_i} p_i(t), class-weighted mean over labelled rows only."""
     lab = tset.sum(1) > 0
     if not lab.any():
@@ -478,6 +490,9 @@ def type_loss(type_logits, tset, cw):
     s = tset[lab]
     lp = torch.logsumexp(logp.masked_fill(s == 0, float('-inf')), 1)
     w = (s * cw).sum(1) / s.sum(1)
+    # Keep the denominator independent of reliability, even in weak-only batches.
+    if reliability is not None:
+        lp = lp * reliability[lab]
     return -(w * lp).sum() / w.sum()
 
 
@@ -511,18 +526,22 @@ class Objective:
         self.cw_rads = torch.tensor(len(rt) / (4 * np.bincount(rt, minlength=4).clip(1)), dtype=torch.float32, device=device)
         self.cw_type = torch.tensor(tt.class_weights(idx), device=device)
         self.tset = torch.tensor(tt.tset, device=device)
+        self.reliability = torch.as_tensor(getattr(tt, 'weight', np.ones(len(tt.hard), np.float32)), device=device)
+        self.has_size = torch.as_tensor(getattr(tt, 'has_size', np.ones(len(tt.hard), bool)), device=device)
         self.bag = torch.tensor(tt.bag, device=device)
 
     def __call__(self, out, ld, r, rows, epoch):
         s, rl, tl, _ = out
         a = self.a
         has_r = r >= 0
-        parts = {'size': F.smooth_l1_loss(s.float(), ld, beta=0.1),
+        ok = self.has_size[rows]
+        parts = {'size': (F.smooth_l1_loss(s.float()[ok], ld[ok], beta=0.1) if ok.any()
+                          else s.float().sum() * 0.0),
                  'rads': (F.cross_entropy(rl.float()[has_r], r[has_r], weight=self.cw_rads) if has_r.any()
                           else rl.float().sum() * 0.0)}
         loss = parts['size'] + a.w_rads * parts['rads']
         if a.type_loss in ('ce', 'ce_mil'):
-            parts['type'] = type_loss(tl, self.tset[rows], self.cw_type)
+            parts['type'] = type_loss(tl, self.tset[rows], self.cw_type, self.reliability[rows])
             loss = loss + a.w_type * parts['type']
         if a.type_loss == 'ce_mil' and epoch >= a.mil_warmup:
             parts['mil'] = mil_loss(tl, self.bag[rows], self.tt.ments, self.cw_type)
@@ -613,10 +632,11 @@ def evaluate(model, loader, device, tt=None, concept=False):
         Y.append(logd); R.append(rads); rows.append(row)
     P, L, T, C, Y, R, rows = (torch.cat(v).numpy() for v in (P, L, T, C, Y, R, rows))
     d, dhat = np.exp(Y), np.exp(P)
-    big = d >= 6
+    size_ok = tt.has_size[rows] if hasattr(tt, 'has_size') else np.ones(len(rows), bool)
+    big = (d >= 6) & size_ok
     rads1 = R + 1
     pred = L.argmax(1) + 1
-    m = dict(rho=spearmanr(d, dhat).statistic, MAE=float(np.abs(dhat - d).mean()),
+    m = dict(rho=spearmanr(d[size_ok], dhat[size_ok]).statistic, MAE=float(np.abs(dhat - d)[size_ok].mean()),
              MAE_ge6=float(np.abs(dhat - d)[big].mean()),
              kappa=cohen_kappa_score(rads1, pred, weights='quadratic'),
              auc_ge3=roc_auc_score(rads1 >= 3, L[:, 2:].sum(1)), acc=float((pred == rads1).mean()))
@@ -653,11 +673,12 @@ def concept_type_effect(model, log_mm, device):
     return out
 
 
-def type_metrics(T, rows, tt):
+def type_metrics(T, rows, tt, expanded=False):
     """Hard-labelled nodules: acc, macro-F1 / balanced acc over the classes present, per-class recall.
     MIL bags: share of (bag, mention) pairs where some member's argmax is in the mentioned set."""
     m = {}
-    h = tt.hard[rows]
+    names = getattr(tt, 'type_names', TYPES)
+    h = (tt.expanded if expanded else tt.hard)[rows]
     lab = h >= 0
     tp = T.argmax(1)
     if lab.any():
@@ -668,8 +689,15 @@ def type_metrics(T, rows, tt):
         rec = [float((tp[lab & (h == c)] == c).mean()) for c in present]
         m['type_bacc'] = float(np.mean(rec))
         for c, rc in zip(present, rec):
-            m[f'recall_{TYPES[c]}'] = rc
-            m[f'n_{TYPES[c]}'] = int((h[lab] == c).sum())
+            m[f'recall_{names[c]}'] = rc
+            m[f'n_{names[c]}'] = int((h[lab] == c).sum())
+        cm = np.zeros((len(names), len(names)), dtype=int)
+        np.add.at(cm, (h[lab], tp[lab]), 1)
+        m['type_confusion'] = cm.tolist()
+    if expanded:
+        return m
+    if hasattr(tt, 'expanded'):
+        m.update({'expanded_' + k: v for k, v in type_metrics(T, rows, tt, expanded=True).items()})
     bag = tt.bag[rows]
     hits = []
     for b in np.unique(bag[bag >= 0]):
@@ -691,7 +719,7 @@ def fmt_cbm(m):
 def fmt_type(m):
     if 'type_f1' not in m:
         return ''
-    rec = ' '.join(f'{t}:{m[f"recall_{t}"]:.2f}' for t in TYPES if f'recall_{t}' in m)
+    rec = ' '.join(f'{t}:{m[f"recall_{t}"]:.2f}' for t in (ME_TYPES if 'expanded_type_n' in m else TYPES) if f'recall_{t}' in m)
     s = f' | type F1 {m["type_f1"]:.3f} bacc {m["type_bacc"]:.3f} (n={m["type_n"]}; {rec})'
     if 'bag_hit' in m:
         s += f' bag-hit {m["bag_hit"]:.2f}'
@@ -700,6 +728,10 @@ def fmt_type(m):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument('--me_arm', choices=ARMS, help='Matching V3.2 three-class ME supervision')
+    ap.add_argument('--check_targets', action='store_true', help='ME CSV checks only. No cache or model.')
+    ap.add_argument('--weak_weight', type=float, default=0.5)
+    ap.add_argument('--former_weight', type=float, default=0.5)
     ap.add_argument('--arch', choices=['gap', 'center', 'attn', 'vitq', 'vitq_s', 'vitq_sm', 'vitq_sz', 'vitq_szm'],
                     required=True, help='vitq_<flags>: s = mask size as input, m = nodule mask channel, z = zoom view')
     ap.add_argument('--data_root', default='/root/notebooks/groups/BME/reg2rg_nifti')
@@ -718,6 +750,34 @@ def main():
     ap.add_argument('--out', default=None, help='dir for best.pt + metrics.json')
     ap.add_argument('--workers', type=int, default=4)
     a = ap.parse_args()
+    if a.check_targets and not a.me_arm:
+        ap.error('--check_targets requires --me_arm')
+    if a.me_arm:
+        if a.extra_train or a.concept != 'none' or a.init_encoder:
+            ap.error('ME E1-E3 require ME-only training, random initialization and --concept none')
+        a.meta = a.meta or os.path.join(a.data_root, 'nodule_metadata_v2.csv')
+        a.type_csv = a.type_csv or os.path.join(a.data_root, '..', 'matching_v3', 'v32_3class', 'ME', 'nodules.csv')
+        if not os.path.isfile(a.type_csv):
+            ap.error(f'Missing ME three-class labels: {a.type_csv}')
+        a.type_loss = 'ce_mil' if a.me_arm == 'E3' else 'ce'
+        if a.me_arm == 'E3' and not (0 <= a.mil_warmup < a.epochs and a.w_mil > 0):
+            ap.error('E3 requires positive MIL weight and 0 <= mil_warmup < epochs')
+        a.out = a.out or os.path.join(HERE, '..', 'outputs', f'me3_{a.arch}_{a.me_arm}_seed{a.seed}')
+        nm = pd.read_csv(a.meta)
+        nm = nm[nm['split'].isin(['train', 'val'])].copy()
+        if set(nm.source) != {'ME'} or nm[BBOX_COLS + ['eq_diam_mm', 'tw_lung_rads']].isna().any().any():
+            ap.error('Expected complete ME train/val metadata')
+        targets = METargets(nm, a.type_csv, a.me_arm, a.weak_weight, a.former_weight)
+        for split in ('train', 'val'):
+            idx = np.flatnonzero(nm.split.to_numpy() == split)
+            labels = targets.hard[idx]
+            counts = np.bincount(labels[labels >= 0], minlength=len(ME_TYPES))
+            bags = targets.bag[idx]
+            print(f'[{a.me_arm} {split}] n={len(idx)} size={targets.has_size[idx].sum()} '
+                  f'type={dict(zip(ME_TYPES, counts.tolist()))} '
+                  f'available_bags={len(set(bags[bags >= 0]))} loss={a.type_loss}')
+        if a.check_targets:
+            return
 
     meta_csv = a.meta or os.path.join(a.data_root, 'nodule_metadata.csv')
     d_cache, d_type = default_paths(meta_csv)
@@ -735,7 +795,8 @@ def main():
     rads = (meta['tw_lung_rads'].to_numpy(np.int64) - 1)
     tr = np.flatnonzero(meta['split'].to_numpy() == 'train')
     va = np.flatnonzero(meta['split'].to_numpy() == 'val')
-    tt = TypeTargets(meta, a.type_csv, a.data_root, meta_csv)
+    tt = targets if a.me_arm else TypeTargets(meta, a.type_csv, a.data_root, meta_csv)
+    names = getattr(tt, 'type_names', TYPES)
     if a.extra_train and a.arch.startswith('vitq') and (vitq_options(a.arch)['in_ch'] > 1 or vitq_options(a.arch)['zoom']):
         raise SystemExit('--extra_train crops have no mask / zoom view; use vitq or vitq_s with it')
     if a.extra_train:
@@ -756,7 +817,7 @@ def main():
     print(f'arch={a.arch}  type_loss={a.type_loss}  train={len(tr)}  val={len(va)}  val patients={meta.pid.iloc[va].nunique()}')
     print(f'[type] train: {int((tt.hard[tr] >= 0).sum())} hard, {int(((tt.tset[tr].sum(1) > 1)).sum())} partial, '
           f'{int((tt.bag[tr] >= 0).sum())} in {len(np.unique(tt.bag[tr][tt.bag[tr] >= 0]))} MIL bags; '
-          f'class weights {dict(zip(TYPES, tt.class_weights(tr).round(2).tolist()))}')
+          f'class weights {dict(zip(names, tt.class_weights(tr).round(2).tolist()))}')
 
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -764,7 +825,7 @@ def main():
     dl_tr = train_loader(X, logd, rads, tr, tt.bag, a.bs, a.workers, a.seed)
     dl_va = eval_loader(X, logd, rads, va, a.bs, a.workers)
 
-    model = Net(a.arch)
+    model = Net(a.arch, names)
     if a.init_encoder:
         load_mae_init(model.enc, a.init_encoder, a.arch)
     model = model.to(device)
@@ -799,19 +860,21 @@ def main():
         if score > best_score:
             best_score, best = score, m
             torch.save(checkpoint(model, a.arch, m, type_loss=a.type_loss, concept=a.concept,
-                                  init_encoder=a.init_encoder), os.path.join(out, 'best.pt'))
+                                  init_encoder=a.init_encoder, me_arm=a.me_arm,
+                                  weak_weight=a.weak_weight, former_weight=a.former_weight), os.path.join(out, 'best.pt'))
             flag = ' *'
         lp = ' '.join(f'{k} {v / nb:.3f}' for k, v in parts.items())
         print(f'ep {ep+1:3d} loss {m["train_loss"]:.3f} ({lp}) | val rho {m["rho"]:.3f} MAE(>=6) {m["MAE_ge6"]:.2f} '
               f'kappa {m["kappa"]:.3f} AUC>=3 {m["auc_ge3"]:.3f}{fmt_type(m)}{fmt_cbm(m)} | {time.time()-t0:.0f}s{flag}', flush=True)
 
-    json.dump({'best': best, 'history': hist, 'args': vars(a)}, open(os.path.join(out, 'metrics.json'), 'w'), indent=1, default=float)
+    json.dump({'type_names': list(names), 'best': best, 'history': hist, 'args': vars(a)}, open(os.path.join(out, 'metrics.json'), 'w'), indent=1, default=float)
     print(f'\nBEST arch={a.arch} type_loss={a.type_loss}{"" if a.concept == "none" else " +concept=" + a.concept}: rho {best["rho"]:.3f}  MAE {best["MAE"]:.2f}  MAE(>=6) {best["MAE_ge6"]:.2f}  '
           f'kappa {best["kappa"]:.3f}  AUC>=3 {best["auc_ge3"]:.3f}{fmt_type(best)}{fmt_cbm(best)}  (epoch {best["epoch"]})')
     last = hist[-1]
     print(f'LAST  epoch {last["epoch"]} (no val selection): rho {last["rho"]:.3f}  kappa {last["kappa"]:.3f}  '
           f'AUC>=3 {last["auc_ge3"]:.3f}{fmt_type(last)}{fmt_cbm(last)}')
-    print('reference (val): attn size+RADS only rho 0.805 / kappa 0.694; report-text GGO recall of B3e_clean 0.18')
+    if not a.me_arm:
+        print('reference (val): attn size+RADS only rho 0.805 / kappa 0.694; report-text GGO recall of B3e_clean 0.18')
 
 
 if __name__ == '__main__':

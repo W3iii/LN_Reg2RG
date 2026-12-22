@@ -1,4 +1,11 @@
 #!/bin/bash
+# Three-class ME experiments use a separate entry point with an explicit --train switch.
+# bash scripts/train_lesion_encoder.sh --me3 --check
+if [[ ${1:-} == --me3 ]]; then
+  shift
+  exec bash "$(dirname "${BASH_SOURCE[0]}")/me_lesion_experiments.sh" "$@"
+fi
+if (( $# )); then echo "Use --me3 for ME E1/E2/E3 or legacy environment variables" >&2; exit 2; fi
 # Encoder-only training / ablation (evaluation/train_lesion_encoder.py).
 # First run builds a ~1.3 GB crop cache in outputs/ (~11 min); later runs reuse it,
 # and outputs/nodule_type.csv (type labels, data_prep/build_nodule_type.py) is built if missing.
