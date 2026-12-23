@@ -42,6 +42,8 @@ scikit-learn==1.3.0
 tqdm==4.66.5
 
 # --- logging ----------------------------------------------------------------
+# wandb 0.16.1 imports pkg_resources, removed in setuptools 82.
+setuptools==80.9.0
 wandb==0.16.1
 tensorboard==2.17.1
 
