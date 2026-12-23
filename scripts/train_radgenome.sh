@@ -65,6 +65,7 @@ CUDA_VISIBLE_DEVICES=$cuda_devices "${launcher[@]}" ../src/${script_name}.py \
     --monai_cache_dir "$monai_cache_dir" \
     --nodule_metadata "$nodule_metadata" \
     --lesion_tiers "${lesion_tiers:-}" \
+    --b2 "${b2:-False}" \
     --lesion_arch "$lesion_arch" \
     --lesion_encoder_ckpt "$lesion_encoder_ckpt" \
     --freeze_lesion_encoder "$freeze_lesion_encoder" \

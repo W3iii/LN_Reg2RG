@@ -326,7 +326,7 @@ def load_pretrained_lesion_encoder(encoder, path, arch):
 
 class MyEmbedding(nn.Module):
     def __init__(self, pretrained_visual_encoder=None, pretrained_adapter=None, num_embeddings=32000, embedding_dim=4096, perceiver_num=32, vis_dim=768, patch_size=32, frame_patch_size=4, seg_channel=256,
-                 lesion_arch='gap', lesion_encoder_ckpt=None, freeze_lesion_encoder=False):
+                 lesion_arch='gap', lesion_encoder_ckpt=None, freeze_lesion_encoder=False, b2=False):
         super().__init__()
         self.num_embeddings = num_embeddings
         self.embedding_dim = embedding_dim
@@ -404,7 +404,14 @@ class MyEmbedding(nn.Module):
         # B3a: a pooled encoder pretrained on size + RADS, optionally frozen so the
         # LM loss cannot wash out what it learned.
         self.lesion_arch = lesion_arch
+        self.lesion_projector = None
+        if b2:
+            d = self.embedding_dim
+            self.lesion_projector = nn.Sequential(
+                nn.LayerNorm(d), nn.Linear(d, 1024), nn.GELU(), nn.Linear(1024, d))
         self.lesion_encoder = build_lesion_encoder(lesion_arch, dim=self.embedding_dim)
+        if b2:
+            self.lesion_encoder.requires_grad_(False).eval()
         self.lesion_tokens = getattr(self.lesion_encoder, 'n_tokens', 1)
         if lesion_encoder_ckpt:
             load_pretrained_lesion_encoder(self.lesion_encoder, lesion_encoder_ckpt, lesion_arch)
@@ -414,6 +421,12 @@ class MyEmbedding(nn.Module):
             for p in self.lesion_encoder.parameters():
                 p.requires_grad = False
         print(f'[lesion] arch={lesion_arch} pretrained={bool(lesion_encoder_ckpt)} frozen={bool(freeze_lesion_encoder)}')
+
+    def train(self, mode=True):
+        super().train(mode)
+        if self.lesion_projector is not None:
+            self.lesion_encoder.eval()
+        return self
 
     def forward(self, vision_x, mask_x, text_input, region2areas, lesion_x=None, lesion_slots=None):
         # 获取输入张量vision_x的形状，并将各个维度的大小赋值给相应的变量
@@ -487,7 +500,8 @@ class MyEmbedding(nn.Module):
         for key in region_embeddings.keys():
             region_embeddings[key] = torch.cat([region_embeddings[key], mask_embeddings[key].unsqueeze(1)], dim=1) 
         
-        max_region = len(region_embeddings)
+        # B2 tokenizer reserves every lobe even if one mask is missing.
+        max_region = len(REGIONS) if self.lesion_projector is not None else len(region_embeddings)
         # zero init the vision embedding
         # NOTE: dtype must follow the module, not torch's fp32 default. Otherwise
         # this buffer is fp32 while self.weight is bf16, and the torch.cat below
@@ -521,6 +535,8 @@ class MyEmbedding(nn.Module):
                 valid = lesion_slots[i] >= 0
                 if valid.any():
                     tok = self.lesion_encoder(lesion_x[i][valid])
+                    if self.lesion_projector is not None:
+                        tok = self.lesion_projector(tok)
                     if tok.dim() == 2:
                         tok = tok.unsqueeze(1)                     # (n, 1, dim)
                     rows = (lesion_slots[i][valid].unsqueeze(1) * n_tok

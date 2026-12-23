@@ -15,8 +15,11 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, LlamaTokenizer
 
 class Reg2RG(nn.Module):
     def __init__(self, text_tokenizer_path, lang_model_path, pretrained_visual_encoder, pretrained_adapter, max_region_size=10, max_img_size = 1, image_num = 32,
-                 lesion_arch='gap', lesion_encoder_ckpt=None, freeze_lesion_encoder=False):
+                 lesion_arch='gap', lesion_encoder_ckpt=None, freeze_lesion_encoder=False, b2=False):
         super(Reg2RG, self).__init__()
+        if b2:
+            from regions import REGIONS
+            max_region_size = len(REGIONS)
         # tokenizer
         self.image_padding_tokens = []
         self.text_tokenizer = LlamaTokenizer.from_pretrained(
@@ -97,7 +100,7 @@ class Reg2RG(nn.Module):
         self.embedding_layer = MyEmbedding(pretrained_visual_encoder, pretrained_adapter,
                                            lesion_arch=lesion_arch,
                                            lesion_encoder_ckpt=lesion_encoder_ckpt,
-                                           freeze_lesion_encoder=freeze_lesion_encoder)
+                                           freeze_lesion_encoder=freeze_lesion_encoder, b2=b2)
         # The vision encoder loads in fp32; cast before tying the word embedding so
         # the whole input-embedding path is one dtype (the tie shares a Parameter
         # object, so casting after would silently re-cast the LLM's embedding too).

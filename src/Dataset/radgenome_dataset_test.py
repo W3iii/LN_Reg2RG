@@ -26,7 +26,7 @@ class RadGenomeDataset_Test(PersistentDataset):
     # lesion tokens are off, and inference must be run with the same setting the
     # checkpoint was trained under.
     def __init__(self, text_tokenizer, data_folder, mask_folder, csv_file, cache_dir, inferenced_id, max_region_size=5, max_img_size = 1, image_num = 32, region_num=33, max_seq=2048, resize_dim=500, voc_size=32000, force_num_frames=True, nodule_metadata=None, lesion_pred_csv=None, lesion_order='truth', lesion_size_unit='mm', lesion_type=False, lesion_type_min_conf=0.0, lesion_tokens_per_nodule=1, lesion_tiers='',
-                 type_fill_csv=''):
+                 type_fill_csv='', direct_type=False):
         self.inferenced_id = inferenced_id
         # text_tokenizer
         self.text_tokenizer = AutoTokenizer.from_pretrained(
@@ -78,7 +78,12 @@ class RadGenomeDataset_Test(PersistentDataset):
 
         self.max_region_size = max_region_size
         # GT v2 / split C: see radgenome_dataset_train.py and Dataset/report_v2.py
+        self.direct_type = direct_type
         self.v2 = is_v2_csv(csv_file)
+        if direct_type:
+            from Dataset.report_v2 import is_v3_csv
+            if not is_v3_csv(csv_file):
+                raise ValueError('B2 expects V3 reports')
         self.v3 = False
         self.type_preds = {}
         self.nodule_boxes = None
@@ -88,6 +93,8 @@ class RadGenomeDataset_Test(PersistentDataset):
             self.reports_v2 = load_v2_reports(csv_file)
             self.nodule_boxes = load_nodule_boxes(nodule_metadata, lesion_tiers) if nodule_metadata else None
             nodule_metadata = None
+            if direct_type and not self.nodule_boxes:
+                raise ValueError('No B2 nodule boxes')
             self.v3 = any('impression' in r for r in self.reports_v2.values())
             # v3: per-nodule type predictions (evaluation/predict_types_v2.py) fill [TYPE#..]
             self.type_preds = {}
@@ -433,4 +440,5 @@ class RadGenomeDataset_Test(PersistentDataset):
                 'types_by_slot': types,
                 'masked_regions': masked,
                 'gt_raw_report_v3': gt_report,
+                'probe_volume': volume,
                 }

@@ -130,12 +130,13 @@ def build_v2_text(ds, volume, instruction, region2area, slots_per_region, lesion
     prompt = ds.text_add_image_tokens(region_text + instruction + (IMPRESSION_INSTRUCTION if imp is not None else ''))
 
     combined, gt, spans, sizes, where_imp = "", "", [], {}, {}
+    direct = getattr(ds, 'direct_type', False)
     with_l = bool(ds.nodule_boxes)
     for i in range(len(region2area)):
         area = region2area[i]
         r = rep.get(area, {'text': '', 'ids': [], 'loss_mask': 1})
         local = [n for _, n, _ in lesion_crops.get(area, [])]
-        body = region_target(r['text'], local, with_l)
+        body = region_target(r['text'], local, with_l, keep_word=direct)
         head = "The region " + str(i) + " is " + area + ": "
         start = len(combined) + len(head)
         combined += head + body + " "
@@ -147,7 +148,7 @@ def build_v2_text(ds, volume, instruction, region2area, slots_per_region, lesion
             where_imp.update({int(n): f'{i}.{k}' for k, n in enumerate(local, 1)})
     if imp is not None:
         head = 'Impression: '
-        body = localize_ids(imp['text'], where_imp)
+        body = localize_ids(imp['text'], where_imp, keep_word=direct)
         start = len(combined) + len(head)
         combined += head + body + " "
         gt += head + localize_ids(imp['text'], where_imp, keep_word=True) + " "

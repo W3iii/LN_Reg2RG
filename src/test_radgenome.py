@@ -29,7 +29,7 @@ class DataCollator(object):
         acc_nums, lang_xs, vision_xs, mask_xs, region2areas, lesion_xs, lesion_slots_list, questions, gt_combined_reports = tuple([instance[key] for instance in instances] for key in ('acc_num', 'lang_x','vision_x', 'mask_x', 'region2area', 'lesion_x', 'lesion_slots', 'question', 'gt_combined_report'))
         # v2 extras (GT filled from masks, sizes for filling the prediction, loss-masked lobes)
         extras = {k: [instance[k] for instance in instances]
-                  for k in ('gt_filled_report', 'sizes_by_slot', 'types_by_slot', 'masked_regions') if k in instances[0]}
+                  for k in ('gt_filled_report', 'sizes_by_slot', 'types_by_slot', 'masked_regions', 'probe_volume') if k in instances[0]}
 
         lang_xs = torch.cat([_.unsqueeze(0) for _ in lang_xs], dim = 0)
 
@@ -133,7 +133,11 @@ def main():
         # Pred_combined_report is the filled report (what every evaluation reads);
         # the raw generation with its [SIZE] slots is kept beside it.
         columns += ["Pred_raw_report", "n_size_slots", "n_unfilled"]
-    if os.path.exists(data_args.result_path):
+    if model_args.probe_lesions:
+        if not model_args.b2:
+            raise ValueError('Probe requires B2')
+        inferenced_id = []
+    elif os.path.exists(data_args.result_path):
         df = pd.read_csv(data_args.result_path)
         if list(df.columns) != columns:
             raise SystemExit(f'{data_args.result_path} has columns {list(df.columns)}, expected {columns}; '
@@ -148,6 +152,11 @@ def main():
         raise SystemExit('size_placeholder needs lesion_pred_csv: the [SIZE] slots are filled from it')
 
     print("Setup Data")
+    if model_args.b2:
+        if model_args.lesion_arch != 'vitq' or not data_args.nodule_metadata:
+            raise ValueError('B2 needs vitq and nodule metadata')
+        if data_args.type_fill_csv:
+            raise ValueError('B2 must generate type without external predictions')
     Test_dataset = RadGenomeDataset_Test(
         text_tokenizer=model_args.tokenizer_path,
         data_folder=data_args.data_folder,
@@ -163,6 +172,7 @@ def main():
         lesion_type=data_args.lesion_type,
         lesion_type_min_conf=data_args.lesion_type_min_conf,
         lesion_tokens_per_nodule=tokens_per_lesion(model_args.lesion_arch),
+        direct_type=model_args.b2,
         type_fill_csv=data_args.type_fill_csv,
     )
 
@@ -185,6 +195,7 @@ def main():
         lang_model_path=model_args.lang_encoder_path,
         pretrained_visual_encoder=model_args.pretrained_visual_encoder,
         pretrained_adapter=model_args.pretrained_adapter,
+        b2=model_args.b2,
         lesion_arch=model_args.lesion_arch,
     )
 
@@ -195,6 +206,9 @@ def main():
     print("model to cuda")
 
     model.eval()
+    if model_args.probe_lesions:
+        from lesion_probe import run_probe
+        return run_probe(model, Test_dataloader, Test_dataset, data_args.result_path)
 
     for sample in tqdm.tqdm(Test_dataloader):
         acc_num = sample["acc_num"][0]

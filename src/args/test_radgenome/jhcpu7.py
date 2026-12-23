@@ -15,6 +15,8 @@ class ModelArguments:
     ckpt_path: Optional[str] = field(   
         default="/jhcnas5/chenzhixuan/MyOpenSource/huggingface/Reg2RG/pytorch_model.bin")
     # Must match the checkpoint's training arm, or load_state_dict(strict=True) fails.
+    b2: bool = False
+    probe_lesions: bool = False
     lesion_arch: str = field(default='gap', metadata={'help': 'gap | center | attn | vitq (3 tokens per nodule)'})
 
 @dataclass
