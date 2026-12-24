@@ -1,4 +1,4 @@
-"""Paired B2 interventions on the exact embeddings consumed by LLaMA."""
+"""Paired B4 interventions on the exact embeddings consumed by LLaMA."""
 import random
 from pathlib import Path
 
@@ -114,7 +114,7 @@ def run_probe(model, loader, ds, path):
         first = layer.num_embeddings + 4 + 32 + 33 * len(REGIONS)
         for slot, idx in pos.items():
             if lang[0, idx].tolist() != [first + slot * 3 + j for j in range(3)]:
-                raise ValueError('B2 tokenizer / embedding row mismatch')
+                raise ValueError('B4 tokenizer / embedding row mismatch')
         x = model.embedding_layer(
             {k: v.to(device) for k, v in s['vision_x'].items()},
             {k: v.to(device) for k, v in s['mask_x'].items()},

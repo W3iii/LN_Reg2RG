@@ -48,7 +48,7 @@ class RadGenomeDataset_Train(PersistentDataset):
     # runnable from one checkout -- and, more importantly, a seed sweep started
     # before the lesion work landed keeps producing baseline runs instead of
     # silently switching arms partway through.
-    def __init__(self, text_tokenizer, data_folder, mask_folder, csv_file, cache_dir, max_region_size=5, max_img_size = 1, image_num = 32, region_num=33, max_seq=2048, resize_dim=500, voc_size=32000, force_num_frames=True, nodule_metadata=None, lesion_pred_csv=None, lesion_order='truth', lesion_size_unit='mm', size_placeholder=False, lesion_type=False, lesion_type_min_conf=0.0, lesion_tokens_per_nodule=1, lesion_tiers='', direct_type=False):
+    def __init__(self, text_tokenizer, data_folder, mask_folder, csv_file, cache_dir, max_region_size=5, max_img_size = 1, image_num = 32, region_num=33, max_seq=2048, resize_dim=500, voc_size=32000, force_num_frames=True, nodule_metadata=None, lesion_pred_csv=None, lesion_order='truth', lesion_size_unit='mm', size_placeholder=False, lesion_type=False, lesion_type_min_conf=0.0, lesion_tokens_per_nodule=1, lesion_tiers='', direct_type=False, weight_types=False):
         # text_tokenizer
         self.text_tokenizer = AutoTokenizer.from_pretrained(
                 text_tokenizer,
@@ -104,11 +104,12 @@ class RadGenomeDataset_Train(PersistentDataset):
         # come from the CSV's per-lobe nodule_ids (mask-size order), boxes by id from
         # nodule_metadata_v2.csv; the B3c-B3g prompt extras do not apply.
         self.direct_type = direct_type
+        self.weight_types = weight_types
         self.v2 = is_v2_csv(csv_file)
         if direct_type:
             from Dataset.report_v2 import is_v3_csv
             if not is_v3_csv(csv_file):
-                raise ValueError('B2 expects V3 reports')
+                raise ValueError('B4 expects V3 reports')
         self.nodule_boxes = None
         if self.v2:
             if lesion_pred_csv or lesion_type or size_placeholder:
@@ -118,7 +119,7 @@ class RadGenomeDataset_Train(PersistentDataset):
             self.nodule_boxes = load_nodule_boxes(nodule_metadata, lesion_tiers) if nodule_metadata else None
             nodule_metadata = None
             if direct_type and not self.nodule_boxes:
-                raise ValueError('No B2 nodule boxes')
+                raise ValueError('No B4 nodule boxes')
             print(f'[dataset] v2 reports: {csv_file}; lesion tokens '
                   + (f'ON ({len(self.nodule_boxes)} nodule boxes, {self.n_tok} token(s) per nodule)'
                      if self.nodule_boxes else 'OFF ([SIZE#k] -> [SIZE])'))
@@ -454,8 +455,9 @@ class RadGenomeDataset_Train(PersistentDataset):
     def _finish_v2(self, img_file, instruction, region2area, slots_per_region, lesion_crops,
                    mask_img_tensors, mask_tensors, lesion_x, lesion_slots):
         volume = os.path.basename(img_file)
-        prompt, combined_report, spans, _, _ = build_v2_text(self, volume, instruction, region2area,
-                                                          slots_per_region, lesion_crops)
+        type_spans = [] if self.weight_types else None
+        prompt, combined_report, spans, _, _ = build_v2_text(
+            self, volume, instruction, region2area, slots_per_region, lesion_crops, type_spans)
         self.text_tokenizer.padding_side = "right"
         full = prompt + ' ' + combined_report
         text_tensor = self.text_tokenizer(full, max_length=self.max_seq, truncation=True, padding="max_length",
@@ -476,8 +478,13 @@ class RadGenomeDataset_Train(PersistentDataset):
         masked = token_mask_for_spans(self.text_tokenizer, full, [(off + a, off + b) for a, b in spans],
                                       len(label), self.max_seq)
         label[masked] = -100
+        extra = {}
+        if type_spans is not None:
+            extra['type_mask'] = token_mask_for_spans(
+                self.text_tokenizer, full, [(off + a, off + b) for a, b in type_spans],
+                len(label), self.max_seq) & label.ne(-100)
 
-        return {'lang_x': text_input,
+        return {**extra, 'lang_x': text_input,
                 'vision_x': mask_img_tensors,
                 'mask_x': mask_tensors,
                 'region2area': region2area,

@@ -134,8 +134,8 @@ def main():
         # the raw generation with its [SIZE] slots is kept beside it.
         columns += ["Pred_raw_report", "n_size_slots", "n_unfilled"]
     if model_args.probe_lesions:
-        if not model_args.b2:
-            raise ValueError('Probe requires B2')
+        if not model_args.b4:
+            raise ValueError('Probe requires B4')
         inferenced_id = []
     elif os.path.exists(data_args.result_path):
         df = pd.read_csv(data_args.result_path)
@@ -152,11 +152,11 @@ def main():
         raise SystemExit('size_placeholder needs lesion_pred_csv: the [SIZE] slots are filled from it')
 
     print("Setup Data")
-    if model_args.b2:
+    if model_args.b4:
         if model_args.lesion_arch != 'vitq' or not data_args.nodule_metadata:
-            raise ValueError('B2 needs vitq and nodule metadata')
+            raise ValueError('B4 needs vitq and nodule metadata')
         if data_args.type_fill_csv:
-            raise ValueError('B2 must generate type without external predictions')
+            raise ValueError('B4 must generate type without external predictions')
     Test_dataset = RadGenomeDataset_Test(
         text_tokenizer=model_args.tokenizer_path,
         data_folder=data_args.data_folder,
@@ -172,7 +172,7 @@ def main():
         lesion_type=data_args.lesion_type,
         lesion_type_min_conf=data_args.lesion_type_min_conf,
         lesion_tokens_per_nodule=tokens_per_lesion(model_args.lesion_arch),
-        direct_type=model_args.b2,
+        direct_type=model_args.b4,
         type_fill_csv=data_args.type_fill_csv,
     )
 
@@ -195,7 +195,7 @@ def main():
         lang_model_path=model_args.lang_encoder_path,
         pretrained_visual_encoder=model_args.pretrained_visual_encoder,
         pretrained_adapter=model_args.pretrained_adapter,
-        b2=model_args.b2,
+        b4=model_args.b4,
         lesion_arch=model_args.lesion_arch,
     )
 

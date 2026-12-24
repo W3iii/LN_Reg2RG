@@ -29,7 +29,7 @@ import pandas as pd
 import torch
 
 from regions import MAX_LESION_PER_REGION, lesion_slot_text
-from size_placeholder import localize_size_ids, unindex_sizes, localize_ids
+from size_placeholder import TAG, localize_size_ids, unindex_sizes, localize_ids
 
 V2_COLUMNS = ('nodule_ids', 'loss_mask')
 
@@ -109,7 +109,24 @@ def token_mask_for_spans(tokenizer, text, spans, n_tokens, max_len):
     return mask
 
 
-def build_v2_text(ds, volume, instruction, region2area, slots_per_region, lesion_crops):
+def _type_offsets(raw, where, body, start):
+    # Mark the end inside the tag so article correction and SIZE localization
+    # have exactly the same effect as in the unmarked report.
+    for match in TAG.finditer(raw):
+        kind, nid, word = match.groups()
+        if kind != 'TYPE' or not word or int(nid) not in where:
+            continue
+        end = match.end() - 1
+        marked = raw[:end] + '@@' + raw[end:]
+        left, right = localize_ids(marked, where, keep_word=True).split('@@')
+        if left + right != body or not left.endswith(word):
+            raise ValueError('B4 type span mismatch')
+        stop = start + len(left)
+        yield stop - len(word), stop
+
+
+def build_v2_text(ds, volume, instruction, region2area, slots_per_region, lesion_crops,
+                  type_spans=None):
     """(prompt, combined_report, masked char spans of combined_report, sizes_by_slot, gt_report) for one sample.
 
     ds: the Dataset (reports_v2, nodule_boxes, region_padding_tokens, n_tok, text_add_image_tokens).
@@ -141,6 +158,9 @@ def build_v2_text(ds, volume, instruction, region2area, slots_per_region, lesion
         start = len(combined) + len(head)
         combined += head + body + " "
         gt += head + region_target(r['text'], local, with_l, keep_word=True) + " "
+        if type_spans is not None and r['loss_mask']:
+            where = {int(n): str(k) for k, n in enumerate(local, 1)}
+            type_spans.extend(_type_offsets(r['text'], where, body, start))
         if r['loss_mask'] == 0 and body:
             spans.append((start, start + len(body)))
         if with_l:
@@ -152,6 +172,8 @@ def build_v2_text(ds, volume, instruction, region2area, slots_per_region, lesion
         start = len(combined) + len(head)
         combined += head + body + " "
         gt += head + localize_ids(imp['text'], where_imp, keep_word=True) + " "
+        if type_spans is not None and imp['loss_mask']:
+            type_spans.extend(_type_offsets(imp['text'], where_imp, body, start))
         if imp['loss_mask'] == 0 and body:
             spans.append((start, start + len(body)))
     return prompt, combined, spans, sizes, gt

@@ -15,9 +15,10 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, LlamaTokenizer
 
 class Reg2RG(nn.Module):
     def __init__(self, text_tokenizer_path, lang_model_path, pretrained_visual_encoder, pretrained_adapter, max_region_size=10, max_img_size = 1, image_num = 32,
-                 lesion_arch='gap', lesion_encoder_ckpt=None, freeze_lesion_encoder=False, b2=False):
+                 lesion_arch='gap', lesion_encoder_ckpt=None, freeze_lesion_encoder=False, b4=False, type_loss_weight=1.0):
         super(Reg2RG, self).__init__()
-        if b2:
+        self.type_loss_weight = type_loss_weight
+        if b4:
             from regions import REGIONS
             max_region_size = len(REGIONS)
         # tokenizer
@@ -100,7 +101,7 @@ class Reg2RG(nn.Module):
         self.embedding_layer = MyEmbedding(pretrained_visual_encoder, pretrained_adapter,
                                            lesion_arch=lesion_arch,
                                            lesion_encoder_ckpt=lesion_encoder_ckpt,
-                                           freeze_lesion_encoder=freeze_lesion_encoder, b2=b2)
+                                           freeze_lesion_encoder=freeze_lesion_encoder, b4=b4)
         # The vision encoder loads in fp32; cast before tying the word embedding so
         # the whole input-embedding path is one dtype (the tie shares a Parameter
         # object, so casting after would silently re-cast the LLM's embedding too).
@@ -111,7 +112,7 @@ class Reg2RG(nn.Module):
         self.hidden_dim = 4096
         self.voc_size = 32000
 
-    def forward(self, lang_x, vision_x, mask_x, region2area, attention_mask, labels, lesion_x=None, lesion_slots=None):
+    def forward(self, lang_x, vision_x, mask_x, region2area, attention_mask, labels, lesion_x=None, lesion_slots=None, type_mask=None):
         if labels.shape == lang_x.shape:
             # lang_x = lang_x.to(vision_x.dtype)
             # lang_x = lang_x + torch.zeros(1, dtype=lang_x.dtype, device=lang_x.device, requires_grad=True)
@@ -120,8 +121,15 @@ class Reg2RG(nn.Module):
 
             input_embedding = self.embedding_layer(vision_x, mask_x, lang_x, region2area, lesion_x, lesion_slots)
             
+            weighted = self.type_loss_weight > 1
             output = self.lang_model(
-                inputs_embeds=input_embedding, attention_mask=attention_mask, labels=labels)
+                inputs_embeds=input_embedding, attention_mask=attention_mask,
+                labels=None if weighted else labels)
+            if weighted:
+                from .type_loss import weighted_causal_loss
+                loss = weighted_causal_loss(output['logits'], labels, type_mask, self.type_loss_weight)
+            else:
+                loss = output['loss']
 
             logits = output['logits'][..., :-1, :].contiguous().detach()
             total = len(labels)
@@ -136,11 +144,11 @@ class Reg2RG(nn.Module):
             # Single-GPU training is launched with plain `python` to avoid the DDP
             # wrapper, which is incompatible with reentrant gradient checkpointing.
             if not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0:
-                print('lm_oss:', output['loss'].item())
+                print('lm_oss:', loss.item())
 
             return dict(
                 logits=Accuracy,
-                loss=output['loss'],
+                loss=loss,
             )
 
     def generate(self, lang_x, vision_x, mask_x, region2area, lesion_x=None, lesion_slots=None):

@@ -326,7 +326,7 @@ def load_pretrained_lesion_encoder(encoder, path, arch):
 
 class MyEmbedding(nn.Module):
     def __init__(self, pretrained_visual_encoder=None, pretrained_adapter=None, num_embeddings=32000, embedding_dim=4096, perceiver_num=32, vis_dim=768, patch_size=32, frame_patch_size=4, seg_channel=256,
-                 lesion_arch='gap', lesion_encoder_ckpt=None, freeze_lesion_encoder=False, b2=False):
+                 lesion_arch='gap', lesion_encoder_ckpt=None, freeze_lesion_encoder=False, b4=False):
         super().__init__()
         self.num_embeddings = num_embeddings
         self.embedding_dim = embedding_dim
@@ -405,12 +405,12 @@ class MyEmbedding(nn.Module):
         # LM loss cannot wash out what it learned.
         self.lesion_arch = lesion_arch
         self.lesion_projector = None
-        if b2:
+        if b4:
             d = self.embedding_dim
             self.lesion_projector = nn.Sequential(
                 nn.LayerNorm(d), nn.Linear(d, 1024), nn.GELU(), nn.Linear(1024, d))
         self.lesion_encoder = build_lesion_encoder(lesion_arch, dim=self.embedding_dim)
-        if b2:
+        if b4:
             self.lesion_encoder.requires_grad_(False).eval()
         self.lesion_tokens = getattr(self.lesion_encoder, 'n_tokens', 1)
         if lesion_encoder_ckpt:
@@ -500,7 +500,7 @@ class MyEmbedding(nn.Module):
         for key in region_embeddings.keys():
             region_embeddings[key] = torch.cat([region_embeddings[key], mask_embeddings[key].unsqueeze(1)], dim=1) 
         
-        # B2 tokenizer reserves every lobe even if one mask is missing.
+        # B4 tokenizer reserves every lobe even if one mask is missing.
         max_region = len(REGIONS) if self.lesion_projector is not None else len(region_embeddings)
         # zero init the vision embedding
         # NOTE: dtype must follow the module, not torch's fp32 default. Otherwise

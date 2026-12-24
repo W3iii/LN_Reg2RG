@@ -83,7 +83,7 @@ class RadGenomeDataset_Test(PersistentDataset):
         if direct_type:
             from Dataset.report_v2 import is_v3_csv
             if not is_v3_csv(csv_file):
-                raise ValueError('B2 expects V3 reports')
+                raise ValueError('B4 expects V3 reports')
         self.v3 = False
         self.type_preds = {}
         self.nodule_boxes = None
@@ -94,7 +94,7 @@ class RadGenomeDataset_Test(PersistentDataset):
             self.nodule_boxes = load_nodule_boxes(nodule_metadata, lesion_tiers) if nodule_metadata else None
             nodule_metadata = None
             if direct_type and not self.nodule_boxes:
-                raise ValueError('No B2 nodule boxes')
+                raise ValueError('No B4 nodule boxes')
             self.v3 = any('impression' in r for r in self.reports_v2.values())
             # v3: per-nodule type predictions (evaluation/predict_types_v2.py) fill [TYPE#..]
             self.type_preds = {}

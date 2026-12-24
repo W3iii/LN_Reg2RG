@@ -92,6 +92,8 @@ class DataCollator(object):
             lesion_slots = lesion_slots,
             attention_mask=attention_masks,
             labels = labels,
+            **({'type_mask': torch.stack([i['type_mask'] for i in instances])}
+               if 'type_mask' in instances[0] else {}),
         )
         
 def set_seed(seed):
@@ -117,13 +119,17 @@ def main():
     print(f'[train] seed={training_args.seed} output_dir={training_args.output_dir}')
 
     print("Setup Data")
-    if model_args.b2:
+    weight = model_args.type_loss_weight
+    if not np.isfinite(weight) or weight < 1 or (weight != 1 and not model_args.b4):
+        raise ValueError('Type weight must be finite and >=1, and requires B4 for weighting')
+    if model_args.b4:
+        print(f'[B4] type_loss_weight={weight}')
         if model_args.lesion_arch != 'vitq' or not data_args.nodule_metadata:
-            raise ValueError('B2 needs vitq and nodule metadata')
+            raise ValueError('B4 needs vitq and nodule metadata')
         # The tied word embedding shares storage. Inference expects pytorch_model.bin.
         training_args.save_safetensors = False
         if not model_args.freeze_lesion_encoder or not model_args.lesion_encoder_ckpt:
-            raise ValueError('B2 requires a frozen pretrained encoder')
+            raise ValueError('B4 requires a frozen pretrained encoder')
     Train_dataset = RadGenomeDataset_Train(
         text_tokenizer=model_args.tokenizer_path,
         data_folder=data_args.data_folder,
@@ -140,7 +146,8 @@ def main():
         lesion_type_min_conf=data_args.lesion_type_min_conf,
         # vitq gives each nodule 3 prompt tokens; must match the model built below
         lesion_tokens_per_nodule=tokens_per_lesion(model_args.lesion_arch),
-        direct_type=model_args.b2,
+        direct_type=model_args.b4,
+        weight_types=weight > 1,
     )
 
     print("Setup Model")
@@ -149,14 +156,15 @@ def main():
         text_tokenizer_path=model_args.tokenizer_path,
         pretrained_visual_encoder=model_args.pretrained_visual_encoder,
         pretrained_adapter=model_args.pretrained_adapter,
-        b2=model_args.b2,
+        b4=model_args.b4,
+        type_loss_weight=weight,
         lesion_arch=model_args.lesion_arch,
         lesion_encoder_ckpt=model_args.lesion_encoder_ckpt or None,
         freeze_lesion_encoder=model_args.freeze_lesion_encoder,
     )
-    if model_args.b2:
+    if model_args.b4:
         projector = model.embedding_layer.lesion_projector
-        print('[B2] trainable projector:', sum(p.numel() for p in projector.parameters() if p.requires_grad))
+        print('[B4] trainable projector:', sum(p.numel() for p in projector.parameters() if p.requires_grad))
     n_les = sum(p.numel() for p in model.embedding_layer.lesion_encoder.parameters())
     n_les_tr = sum(p.numel() for p in model.embedding_layer.lesion_encoder.parameters() if p.requires_grad)
     print(f'[train] lesion encoder params: {n_les:,} total, {n_les_tr:,} trainable')
