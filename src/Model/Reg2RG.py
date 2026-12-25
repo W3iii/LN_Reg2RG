@@ -121,7 +121,7 @@ class Reg2RG(nn.Module):
 
             input_embedding = self.embedding_layer(vision_x, mask_x, lang_x, region2area, lesion_x, lesion_slots)
             
-            weighted = self.type_loss_weight > 1
+            weighted = isinstance(self.type_loss_weight, tuple) or self.type_loss_weight > 1
             output = self.lang_model(
                 inputs_embeds=input_embedding, attention_mask=attention_mask,
                 labels=None if weighted else labels)

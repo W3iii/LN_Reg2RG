@@ -120,6 +120,8 @@ def main():
 
     print("Setup Data")
     weight = model_args.type_loss_weight
+    if model_args.balance_types and (not model_args.b4 or weight != 3):
+        raise ValueError('B4_balanced requires B4 and mean Type weight 3')
     if not np.isfinite(weight) or weight < 1 or (weight != 1 and not model_args.b4):
         raise ValueError('Type weight must be finite and >=1, and requires B4 for weighting')
     if model_args.b4:
@@ -148,7 +150,11 @@ def main():
         lesion_tokens_per_nodule=tokens_per_lesion(model_args.lesion_arch),
         direct_type=model_args.b4,
         weight_types=weight > 1,
+        balanced=model_args.balance_types,
     )
+    if model_args.balance_types:
+        from b4_balance import census
+        weight = census(Train_dataset, training_args.seed)
 
     print("Setup Model")
     model = Reg2RG(

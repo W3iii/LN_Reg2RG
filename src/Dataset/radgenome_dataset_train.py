@@ -48,7 +48,7 @@ class RadGenomeDataset_Train(PersistentDataset):
     # runnable from one checkout -- and, more importantly, a seed sweep started
     # before the lesion work landed keeps producing baseline runs instead of
     # silently switching arms partway through.
-    def __init__(self, text_tokenizer, data_folder, mask_folder, csv_file, cache_dir, max_region_size=5, max_img_size = 1, image_num = 32, region_num=33, max_seq=2048, resize_dim=500, voc_size=32000, force_num_frames=True, nodule_metadata=None, lesion_pred_csv=None, lesion_order='truth', lesion_size_unit='mm', size_placeholder=False, lesion_type=False, lesion_type_min_conf=0.0, lesion_tokens_per_nodule=1, lesion_tiers='', direct_type=False, weight_types=False):
+    def __init__(self, text_tokenizer, data_folder, mask_folder, csv_file, cache_dir, max_region_size=5, max_img_size = 1, image_num = 32, region_num=33, max_seq=2048, resize_dim=500, voc_size=32000, force_num_frames=True, nodule_metadata=None, lesion_pred_csv=None, lesion_order='truth', lesion_size_unit='mm', size_placeholder=False, lesion_type=False, lesion_type_min_conf=0.0, lesion_tokens_per_nodule=1, lesion_tiers='', direct_type=False, weight_types=False, balanced=False, audit_only=False):
         # text_tokenizer
         self.text_tokenizer = AutoTokenizer.from_pretrained(
                 text_tokenizer,
@@ -105,6 +105,8 @@ class RadGenomeDataset_Train(PersistentDataset):
         # nodule_metadata_v2.csv; the B3c-B3g prompt extras do not apply.
         self.direct_type = direct_type
         self.weight_types = weight_types
+        self.balanced = balanced
+        self.audit_only = audit_only
         self.v2 = is_v2_csv(csv_file)
         if direct_type:
             from Dataset.report_v2 import is_v3_csv
@@ -234,8 +236,9 @@ class RadGenomeDataset_Train(PersistentDataset):
                         self.paths.append(nii_file)
 
             # save the samples to a file
-            with open(cache_file, 'wb') as f:
-                pickle.dump(samples, f)
+            if not self.audit_only:
+                with open(cache_file, 'wb') as f:
+                    pickle.dump(samples, f)
 
         print('Number of samples: ', len(samples))
 
@@ -349,6 +352,8 @@ class RadGenomeDataset_Train(PersistentDataset):
 
         return text
 
+    instruction = "Given the provided global and regional information from this CT scan, please generate a comprehensive medical report for each region. First, identify the anatomical area corresponding to each region, then provide detailed information about these anatomical structures and any abnormalities that are essential. You can refer to the global information as the context and take it as a supplement when generating each region report."
+
     def __getitem__(self, index):
         img_file = self.data[index]['image']
 
@@ -399,7 +404,7 @@ class RadGenomeDataset_Train(PersistentDataset):
             lesion_x = torch.zeros((0, 1, 64, 64, 32), dtype=torch.float32)
         lesion_slots = torch.tensor(lesion_slot_list, dtype=torch.long)
 
-        instruction = "Given the provided global and regional information from this CT scan, please generate a comprehensive medical report for each region. First, identify the anatomical area corresponding to each region, then provide detailed information about these anatomical structures and any abnormalities that are essential. You can refer to the global information as the context and take it as a supplement when generating each region report."
+        instruction = self.instruction
 
         if self.v2:
             return self._finish_v2(img_file, instruction, region2area, lesion_tokens_per_slot, lesion_crops,
@@ -479,7 +484,11 @@ class RadGenomeDataset_Train(PersistentDataset):
                                       len(label), self.max_seq)
         label[masked] = -100
         extra = {}
-        if type_spans is not None:
+        if self.balanced:
+            from b4_balance import class_mask
+            extra['type_mask'] = class_mask(
+                self.text_tokenizer, full, [(off+a, off+b) for a, b in type_spans], label)
+        elif type_spans is not None:
             extra['type_mask'] = token_mask_for_spans(
                 self.text_tokenizer, full, [(off + a, off + b) for a, b in type_spans],
                 len(label), self.max_seq) & label.ne(-100)

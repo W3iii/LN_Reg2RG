@@ -15,6 +15,7 @@ class ModelArguments:
     # Lesion encoder (src/Model/my_embedding_layer.py). gap = original B2 encoder.
     b4: bool = False
     type_loss_weight: float = 1.0
+    balance_types: bool = False
     lesion_arch: str = field(default='gap', metadata={'help': 'gap | center | attn | vitq (3 tokens per nodule)'})
     lesion_encoder_ckpt: Optional[str] = field(default='', metadata={'help': 'best.pt from evaluation/train_lesion_encoder.py'})
     freeze_lesion_encoder: bool = field(default=False)

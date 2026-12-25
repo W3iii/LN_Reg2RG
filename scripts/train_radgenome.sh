@@ -66,6 +66,7 @@ CUDA_VISIBLE_DEVICES=$cuda_devices "${launcher[@]}" ../src/${script_name}.py \
     --nodule_metadata "$nodule_metadata" \
     --lesion_tiers "${lesion_tiers:-}" \
     --b4 "${b4:-False}" \
+    --balance_types "${balance_types:-False}" \
     --type_loss_weight "${type_loss_weight:-1.0}" \
     --lesion_arch "$lesion_arch" \
     --lesion_encoder_ckpt "$lesion_encoder_ckpt" \

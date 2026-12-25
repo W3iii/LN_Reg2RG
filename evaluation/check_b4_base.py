@@ -66,6 +66,15 @@ def check_weighted():
         expected = (a + weight * (b + c)) / (1 + 2 * weight)
         torch.testing.assert_close(weighted_causal_loss(logits, labels, mask, weight), expected)
     torch.testing.assert_close(weighted_causal_loss(logits, labels, torch.zeros_like(mask), 3.), (a+b+c)/3)
+    from b4_balance import class_mask, class_weights
+    counts = [100, 25, 4]
+    weights = class_weights(counts)
+    assert abs(sum(n*w for n, w in zip(counts, weights)) / sum(counts) - 3) < 1e-6
+    assert weights[0] < weights[1] < weights[2]
+    cls = torch.tensor([[0, 1, 2, 3, 3]])
+    expected = sum(w*x for w, x in zip(weights, (a, b, c))) / sum(weights)
+    torch.testing.assert_close(weighted_causal_loss(logits, labels, cls, weights), expected)
+    assert class_mask(Offsets(), text, spans, labels[0]).tolist() == [0, 0, 1, 1, 0]
     assert weighted_causal_loss(logits, labels.fill_(-100), mask, 3.) == 0
 
 
@@ -103,7 +112,7 @@ def main():
     with patch.object(pd.DataFrame, 'to_csv') as save, patch.object(Path, 'mkdir'):
         run_probe(model, loader, ds, 'mock.csv')
         assert save.call_count == 4
-    print('B4_base and B4_weighted smoke tests passed')
+    print('B4_base, B4_weighted and B4_balanced smoke tests passed')
 
 
 if __name__ == '__main__':
